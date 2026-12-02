@@ -1,0 +1,10 @@
+# Credenciais e caches locais: NUNCA enviar
+config.json
+.spotify_token_cache.json
+.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
