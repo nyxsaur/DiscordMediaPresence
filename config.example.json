@@ -1,4 +1,5 @@
 {
+  "DISCORD_CLIENT_ID": "cole_aqui_o_application_id_do_discord",
   "SPOTIFY_CLIENT_ID": "cole_aqui_o_client_id",
   "SPOTIFY_CLIENT_SECRET": "cole_aqui_o_client_secret"
 }

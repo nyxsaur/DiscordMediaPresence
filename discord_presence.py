@@ -44,7 +44,7 @@ def _cfg(nome: str, padrao: str = "") -> str:
     return str(os.environ.get(nome) or _CONFIG.get(nome) or padrao).strip()
 
 
-DISCORD_CLIENT_ID = _cfg("DISCORD_CLIENT_ID)
+DISCORD_CLIENT_ID = _cfg("DISCORD_CLIENT_ID")
 SPOTIFY_CLIENT_ID = _cfg("SPOTIFY_CLIENT_ID")
 SPOTIFY_CLIENT_SECRET = _cfg("SPOTIFY_CLIENT_SECRET")
 
@@ -430,7 +430,10 @@ async def fechar_discord(rpc: AioPresence) -> None:
 
 async def loop_principal():
     if not DISCORD_CLIENT_ID.isdigit():
-        raise ValueError("DISCORD_CLIENT_ID precisa ser o Application ID numérico do Discord.")
+        raise ValueError(
+            f"DISCORD_CLIENT_ID ausente ou inválido. Copie config.example.json para "
+            f"{ARQUIVO_CONFIG.name} e preencha com o Application ID numérico do Discord."
+        )
     if not SPOTIFY.configurado:
         print("[Aviso] Credenciais do Spotify ausentes: as capas virão só do Deezer.")
 
