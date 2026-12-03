@@ -8,6 +8,7 @@ import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from pypresence import AioPresence, ActivityType, StatusDisplayType
@@ -58,10 +59,18 @@ FALLBACK_IMAGE_KEY = "notfound_music_logo"
 # Defina None para nunca alterar o título original
 MAX_CHARS_TITULO_LIMPO: int | None = None
 
+# Botão "Ouvir no ..." no status. O Discord não mostra botões para você mesma,
+# só para quem vê o seu perfil. Defina False para desativar.
+MOSTRAR_BOTAO_OUVIR = True
+LINKS_BUSCA_PLAYER = {
+    "tidal": ("Ouvir no TIDAL", "https://listen.tidal.com/search?q={q}"),
+    "amazon": ("Ouvir no Amazon Music", "https://music.amazon.com/search/{q}"),
+}
+
 INTERVALO_POLLING = 0.5      # segundos entre leituras do SMTC
 TIMEOUT_HTTP = 5             # segundos por requisição
-TTL_CAPA_NAO_ENCONTRADA = 600  # tenta de novo após 10 min se não achou capa
-MAX_ITENS_CACHE_CAPAS = 500
+TTL_INFO_NAO_ENCONTRADA = 11  # tenta de novo após 10 min se não achou a faixa
+MAX_ITENS_CACHE = 500
 
 # Sessão HTTP reaproveitada (keep-alive): evita um handshake TLS por requisição
 HTTP = requests.Session()
@@ -143,8 +152,16 @@ def _sem_aspas(texto: str) -> str:
     return texto.replace('"', "")
 
 
-def buscar_capa_spotify(artista: str, musica: str) -> str | None:
-    """Capa quadrada em alta resolução (640x640) na API do Spotify."""
+@dataclass(frozen=True)
+class InfoFaixa:
+    """O que as APIs externas sabem sobre a faixa: capa e duração."""
+    capa: str = FALLBACK_IMAGE_KEY
+    duracao: float = 0.0  # segundos; 0 = desconhecida
+    fonte: str = ""       # "Spotify", "Deezer" ou "" se não encontrou
+
+
+def buscar_info_spotify(artista: str, musica: str) -> InfoFaixa | None:
+    """Capa 640x640 e duração da faixa na API do Spotify."""
     params = {
         "q": f'track:"{_sem_aspas(musica)}" artist:"{_sem_aspas(artista)}"',
         "type": "track",
@@ -173,15 +190,18 @@ def buscar_capa_spotify(artista: str, musica: str) -> str | None:
             items = resp.json()["tracks"]["items"]
         except (ValueError, KeyError, TypeError):
             return None
-        if items:
-            imagens = items[0].get("album", {}).get("images") or []
-            if imagens:
-                return imagens[0]["url"]  # o Spotify devolve a maior primeiro
-        return None
+        if not items:
+            return None
+        faixa = items[0]
+        imagens = faixa.get("album", {}).get("images") or []
+        capa = imagens[0]["url"] if imagens else None  # o Spotify devolve a maior primeiro
+        if not capa:
+            return None
+        return InfoFaixa(capa, (faixa.get("duration_ms") or 0) / 1000, "Spotify")
     return None
 
 
-def buscar_capa_deezer(artista: str, musica: str) -> str | None:
+def buscar_info_deezer(artista: str, musica: str) -> InfoFaixa | None:
     """Fallback na API pública do Deezer."""
     try:
         resp = HTTP.get(
@@ -195,34 +215,47 @@ def buscar_capa_deezer(artista: str, musica: str) -> str | None:
     if not dados:
         return None
     album = dados[0].get("album") or {}
-    return album.get("cover_xl") or album.get("cover_big") or album.get("cover_medium")
+    capa = album.get("cover_xl") or album.get("cover_big") or album.get("cover_medium")
+    if not capa:
+        return None
+    return InfoFaixa(capa, float(dados[0].get("duration") or 0), "Deezer")
 
 
-# chave -> (url, válido_até). Capas encontradas valem para sempre; falhas expiram,
+# chave -> (info, válido_até). Faixas encontradas valem para sempre; falhas expiram,
 # para que uma queda momentânea de rede não prenda o fallback naquela faixa.
-_CACHE_CAPAS: dict[str, tuple[str, float]] = {}
+_CACHE_INFO: dict[str, tuple[InfoFaixa, float]] = {}
 
 
-def _guardar_capa(chave: str, url: str, valido_ate: float) -> None:
-    _CACHE_CAPAS.pop(chave, None)
-    _CACHE_CAPAS[chave] = (url, valido_ate)
-    while len(_CACHE_CAPAS) > MAX_ITENS_CACHE_CAPAS:
-        del _CACHE_CAPAS[next(iter(_CACHE_CAPAS))]  # remove o mais antigo
+def _guardar_info(chave: str, info: InfoFaixa, valido_ate: float) -> None:
+    _CACHE_INFO.pop(chave, None)
+    _CACHE_INFO[chave] = (info, valido_ate)
+    while len(_CACHE_INFO) > MAX_ITENS_CACHE:
+        del _CACHE_INFO[next(iter(_CACHE_INFO))]  # remove o mais antigo
 
 
-def buscar_capa(artista: str, musica: str) -> str:
-    """Busca capa no Spotify, depois no Deezer, e por fim usa o fallback do Discord."""
+def buscar_info_faixa(artista: str, musica: str) -> InfoFaixa:
+    """Busca no Spotify, depois no Deezer; se nada der certo, usa o fallback do Discord."""
     chave = f"{artista}\x00{musica}".casefold()
-    item = _CACHE_CAPAS.get(chave)
+    item = _CACHE_INFO.get(chave)
     if item and time.time() < item[1]:
         return item[0]
 
-    url = buscar_capa_spotify(artista, musica) or buscar_capa_deezer(artista, musica)
-    if url:
-        _guardar_capa(chave, url, math.inf)
-        return url
-    _guardar_capa(chave, FALLBACK_IMAGE_KEY, time.time() + TTL_CAPA_NAO_ENCONTRADA)
-    return FALLBACK_IMAGE_KEY
+    info = buscar_info_spotify(artista, musica) or buscar_info_deezer(artista, musica)
+    if info:
+        _guardar_info(chave, info, math.inf)
+        return info
+    info = InfoFaixa()
+    _guardar_info(chave, info, time.time() + TTL_INFO_NAO_ENCONTRADA)
+    return info
+
+
+def botao_ouvir(player: str, artista: str, titulo: str) -> list[dict] | None:
+    """Botão que abre a busca da faixa no próprio player."""
+    if not MOSTRAR_BOTAO_OUVIR or player not in LINKS_BUSCA_PLAYER:
+        return None
+    rotulo, modelo = LINKS_BUSCA_PLAYER[player]
+    url = modelo.format(q=quote(f"{artista} {titulo}", safe=""))
+    return [{"label": rotulo[:32], "url": url[:512]}]  # limites do Discord
 
 
 # ==============================================================================
@@ -329,19 +362,49 @@ class MonitorSMTC:
 # ==============================================================================
 @dataclass
 class EstadoPresenca:
+    """O que foi enviado por último ao Discord."""
     faixa: str | None = None
-    capa: str = FALLBACK_IMAGE_KEY
+    info: InfoFaixa = InfoFaixa()
     inicio: float | None = None
     duracao: float = 0.0
     pos_bruta: float | None = None
 
 
+class RelogioLocal:
+    """Conta o tempo da faixa por conta própria, para quando o player não informa
+    a posição ao Windows. Pausa junto com a música e continua de onde parou."""
+
+    def __init__(self):
+        self.faixa: str | None = None
+        self.acumulado = 0.0
+        self.desde: float | None = None  # quando voltou a tocar; None = pausado
+
+    def tocando(self, faixa: str, agora: float) -> None:
+        if faixa != self.faixa:
+            self.faixa, self.acumulado, self.desde = faixa, 0.0, agora
+        elif self.desde is None:
+            self.desde = agora
+
+    def pausar(self, agora: float) -> None:
+        if self.desde is not None:
+            self.acumulado += agora - self.desde
+            self.desde = None
+
+    def posicao(self, agora: float, duracao: float) -> float:
+        pos = self.acumulado + (agora - self.desde if self.desde is not None else 0.0)
+        if pos > duracao + 2:  # passou do fim: a faixa provavelmente repetiu
+            self.acumulado, self.desde, pos = 0.0, agora, 0.0
+        return pos
+
+
 LIMPAR = object()  # sentinela: apagar o status no Discord
 
 
-async def calcular_atualizacao(player, sessao, estado: EstadoPresenca):
+async def calcular_atualizacao(player, sessao, estado: EstadoPresenca, relogio: RelogioLocal):
     """Retorna o payload para rpc.update, LIMPAR, ou None se nada mudou."""
+    agora = time.time()
     if sessao is None:
+        relogio.pausar(agora)
         if estado.faixa is None:
             return None
         estado.__init__()  # volta ao estado inicial
@@ -349,7 +412,7 @@ async def calcular_atualizacao(player, sessao, estado: EstadoPresenca):
 
     props = await sessao.try_get_media_properties_async()
     # Durante a troca de faixa o SMTC às vezes devolve título vazio por um instante;
-    # ignorar evita mandar "Faixa desconhecida" e uma busca de capa inútil.
+    # ignorar evita mandar "Faixa desconhecida" e uma busca inútil.
     if not props or not (props.title or "").strip():
         return None
 
@@ -358,13 +421,23 @@ async def calcular_atualizacao(player, sessao, estado: EstadoPresenca):
     album = texto_valido(props.album_title, player or "Música")
     chave_faixa = f"{player}:{artista} - {titulo}"
     mudou_faixa = chave_faixa != estado.faixa
+    relogio.tocando(chave_faixa, agora)  # marca o início antes da busca, que pode demorar
 
     if mudou_faixa:
-        estado.capa = await asyncio.to_thread(buscar_capa, artista, titulo)
+        estado.info = await asyncio.to_thread(buscar_info_faixa, artista, titulo)
 
-    posicao, duracao, pos_bruta, tem_timestamp = calcular_posicao_real(
+    posicao, duracao, pos_bruta, confiavel = calcular_posicao_real(
         sessao.get_timeline_properties()
     )
+    fonte_tempo = "player"
+    if duracao <= 0 and estado.info.duracao > 0:
+        # O player não informou o tempo: usa a duração do Spotify/Deezer
+        # e o relógio local para a posição.
+        agora = time.time()
+        duracao = estado.info.duracao
+        posicao = min(relogio.posicao(agora, duracao), duracao)
+        confiavel = True
+        fonte_tempo = estado.info.fonte
     novo_inicio = time.time() - posicao
 
     mudou_duracao = abs(duracao - estado.duracao) > 1.5
@@ -372,7 +445,7 @@ async def calcular_atualizacao(player, sessao, estado: EstadoPresenca):
     if not mudou_faixa and duracao > 0:
         if estado.inicio is None:
             pulou_tempo = True
-        elif tem_timestamp:
+        elif confiavel:
             pulou_tempo = abs(novo_inicio - estado.inicio) > 1.8
         elif pos_bruta != estado.pos_bruta:
             pulou_tempo = abs(novo_inicio - estado.inicio) > 2.0
@@ -380,20 +453,23 @@ async def calcular_atualizacao(player, sessao, estado: EstadoPresenca):
     if not (mudou_faixa or mudou_duracao or pulou_tempo):
         return None
 
+    tempo = f"{int(posicao)}s / {int(duracao)}s, tempo via {fonte_tempo}"
     if mudou_faixa:
         estado.faixa = chave_faixa
-        print(f"[{player}] {artista} - {titulo} ({int(posicao)}s / {int(duracao)}s)")
+        print(f"[{player}] {artista} - {titulo} ({tempo})")
     else:
-        print(f"[{player}] Sincronizado: {int(posicao)}s / {int(duracao)}s")
+        print(f"[{player}] Sincronizado: {tempo}")
 
     payload = {
         "activity_type": ActivityType.LISTENING,
         "status_display_type": StatusDisplayType.DETAILS,
         "details": titulo,
         "state": artista,
-        "large_image": estado.capa,
+        "large_image": estado.info.capa,
         "large_text": album,
     }
+    if botoes := botao_ouvir(player, artista, titulo):
+        payload["buttons"] = botoes
     if duracao > 0:
         payload["start"] = round(novo_inicio)
         payload["end"] = round(novo_inicio + duracao)
@@ -435,11 +511,12 @@ async def loop_principal():
             f"{ARQUIVO_CONFIG.name} e preencha com o Application ID numérico do Discord."
         )
     if not SPOTIFY.configurado:
-        print("[Aviso] Credenciais do Spotify ausentes: as capas virão só do Deezer.")
+        print("[Aviso] Credenciais do Spotify ausentes: capas e durações virão só do Deezer.")
 
     smtc = MonitorSMTC()
     rpc = await conectar_discord(DISCORD_CLIENT_ID)
     estado = EstadoPresenca()
+    relogio = RelogioLocal()
     print(f"[Ativo] Monitorando players ({', '.join(PLAYERS_ALVO)})...")
 
     while True:
@@ -447,7 +524,7 @@ async def loop_principal():
         acao = None
         try:
             player, sessao = await smtc.sessao_tocando()
-            acao = await calcular_atualizacao(player, sessao, estado)
+            acao = await calcular_atualizacao(player, sessao, estado, relogio)
         except Exception as e:
             print(f"[SMTC] Falha ao ler o player ({e!r}); tentando de novo...")
             smtc.resetar()

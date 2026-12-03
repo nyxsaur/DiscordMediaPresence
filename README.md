@@ -4,6 +4,8 @@ Mostra no status do Discord ("Ouvindo...") a música que está tocando no **Tida
 
 As capas vêm da API do Spotify e, se não encontrar, do Deezer.
 
+Se o player não informar ao Windows o tempo da música, a duração também vem do Spotify/Deezer e o script conta a posição sozinho, pausando junto com a música. Nesse modo, avançar ou voltar a música no player não é detectado.
+
 ## Requisitos
 
 - Windows 10 ou 11
@@ -53,5 +55,6 @@ No começo de `discord_presence.py`:
 - `PLAYERS_ALVO`: quais players monitorar e em que ordem de prioridade.
 - `FALLBACK_IMAGE_KEY`: imagem usada quando nenhuma capa é encontrada (enviada em *Rich Presence > Art Assets* no Discord Developer Portal).
 - `MAX_CHARS_TITULO_LIMPO`: remove sufixos como "(Remastered)" de títulos longos. `None` desativa.
+- `MOSTRAR_BOTAO_OUVIR`: mostra o botão "Ouvir no TIDAL" / "Ouvir no Amazon Music" no status (o Discord só mostra o botão para quem vê o seu perfil, não para você). `False` desativa.
 
 As credenciais também podem vir das variáveis de ambiente `DISCORD_CLIENT_ID`, `SPOTIFY_CLIENT_ID` e `SPOTIFY_CLIENT_SECRET`. O `DISCORD_CLIENT_ID` é obrigatório: sem ele o script não inicia.
