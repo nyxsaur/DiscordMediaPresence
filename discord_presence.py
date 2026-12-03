@@ -187,17 +187,16 @@ def buscar_info_spotify(artista: str, musica: str) -> InfoFaixa | None:
         if not resp.ok:
             return None
         try:
-            items = resp.json()["tracks"]["items"]
-        except (ValueError, KeyError, TypeError):
+            faixa = resp.json()["tracks"]["items"][0]
+            imagens = (faixa.get("album") or {}).get("images") or []
+            capa = imagens[0]["url"] if imagens else None  # o Spotify devolve a maior primeiro
+            duracao = float(faixa.get("duration_ms") or 0) / 1000
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            # Nenhum resultado ou JSON fora do formato esperado
             return None
-        if not items:
+        if not capa or not isinstance(capa, str):
             return None
-        faixa = items[0]
-        imagens = faixa.get("album", {}).get("images") or []
-        capa = imagens[0]["url"] if imagens else None  # o Spotify devolve a maior primeiro
-        if not capa:
-            return None
-        return InfoFaixa(capa, (faixa.get("duration_ms") or 0) / 1000, "Spotify")
+        return InfoFaixa(capa, duracao, "Spotify")
     return None
 
 
@@ -209,16 +208,16 @@ def buscar_info_deezer(artista: str, musica: str) -> InfoFaixa | None:
             params={"q": f'artist:"{_sem_aspas(artista)}" track:"{_sem_aspas(musica)}"', "limit": 1},
             timeout=TIMEOUT_HTTP,
         )
-        dados = resp.json().get("data") or []
-    except (requests.RequestException, ValueError):
+        faixa = resp.json()["data"][0]
+        album = faixa.get("album") or {}
+        capa = album.get("cover_xl") or album.get("cover_big") or album.get("cover_medium")
+        duracao = float(faixa.get("duration") or 0)
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        # Rede falhou, nenhum resultado ou JSON fora do formato esperado
         return None
-    if not dados:
+    if not capa or not isinstance(capa, str):
         return None
-    album = dados[0].get("album") or {}
-    capa = album.get("cover_xl") or album.get("cover_big") or album.get("cover_medium")
-    if not capa:
-        return None
-    return InfoFaixa(capa, float(dados[0].get("duration") or 0), "Deezer")
+    return InfoFaixa(capa, duracao, "Deezer")
 
 
 # chave -> (info, válido_até). Faixas encontradas valem para sempre; falhas expiram,
